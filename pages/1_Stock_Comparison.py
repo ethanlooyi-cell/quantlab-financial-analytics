@@ -132,18 +132,59 @@ fig_risk = px.scatter(
     color="Sharpe Ratio",
     text="Ticker",
     hover_name="Ticker",
-    color_continuous_scale="Viridis",
+    color_continuous_scale=[
+    [0.00, "#C83B45"],  # Red - lowest Sharpe
+    [0.25, "#DE684B"],
+    [0.50, "#E6CC67"],  # Amber - middle
+    [0.75, "#65B99A"],
+    [1.00, "#168B77"]   # Green - highest Sharpe
+],
     title="Annualised Risk-Return Comparison"
 )
 
+
 fig_risk.update_traces(
-    marker=dict(size=14),
-    textposition="top center"
+    marker=dict(
+        size=18,
+        line=dict(
+            width=1.5,
+            color="white"
+        )
+    ),
+    textposition="top center",
+    textfont=dict(size=13)
 )
 
 fig_risk.update_layout(
-    xaxis_title="Annualised Volatility (%)",
-    yaxis_title="Annualised Arithmetic Mean Return (%)"
+    template="plotly_white",
+    height=550,
+
+    title=dict(
+        text="Risk vs Return: Stock Comparison",
+        font=dict(size=20)
+    ),
+
+    xaxis=dict(
+        title="Annualised Volatility (%)",
+        showgrid=True,
+        gridcolor="#E8EDF2",
+        zeroline=False
+    ),
+
+    yaxis=dict(
+        title="Annualised Arithmetic Mean Return (%)",
+        showgrid=True,
+        gridcolor="#E8EDF2",
+        zeroline=False
+    ),
+
+    coloraxis_colorbar=dict(
+        title="Sharpe Ratio",
+        thickness=15,
+        len=0.75
+    ),
+
+    margin=dict(l=40, r=40, t=80, b=40)
 )
 
 st.plotly_chart(fig_risk, width="stretch")
