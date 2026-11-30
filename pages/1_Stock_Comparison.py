@@ -105,6 +105,7 @@ fig_corr = px.imshow(
 
 st.plotly_chart(fig_corr, width="stretch")
 
+
 # Step 7: Risk-return scatter plot
 
 st.subheader("Risk vs Return")
@@ -115,12 +116,23 @@ risk_return = pd.DataFrame({
     "Annualised Volatility": volatility.reindex(tickers).values * 100
 })
 
+# Calculate Sharpe ratio
+risk_free_rate = 0.03  # Illustrative annual rate
+
+risk_return["Sharpe Ratio"] = (
+    (risk_return["Annualised Return"] / 100 - risk_free_rate)
+    / (risk_return["Annualised Volatility"] / 100)
+)
+
+# Create scatter plot
 fig_risk = px.scatter(
     risk_return,
     x="Annualised Volatility",
     y="Annualised Return",
+    color="Sharpe Ratio",
     text="Ticker",
     hover_name="Ticker",
+    color_continuous_scale="Viridis",
     title="Annualised Risk-Return Comparison"
 )
 
