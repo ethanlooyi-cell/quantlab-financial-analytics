@@ -104,3 +104,34 @@ fig_corr = px.imshow(
 )
 
 st.plotly_chart(fig_corr, width="stretch")
+
+# Step 7: Risk-return scatter plot
+
+st.subheader("Risk vs Return")
+
+risk_return = pd.DataFrame({
+    "Ticker": tickers,
+    "Annualised Return": annual_returns.reindex(tickers).values * 100,
+    "Annualised Volatility": volatility.reindex(tickers).values * 100
+})
+
+fig_risk = px.scatter(
+    risk_return,
+    x="Annualised Volatility",
+    y="Annualised Return",
+    text="Ticker",
+    hover_name="Ticker",
+    title="Annualised Risk-Return Comparison"
+)
+
+fig_risk.update_traces(
+    marker=dict(size=14),
+    textposition="top center"
+)
+
+fig_risk.update_layout(
+    xaxis_title="Annualised Volatility (%)",
+    yaxis_title="Annualised Arithmetic Mean Return (%)"
+)
+
+st.plotly_chart(fig_risk, width="stretch")
