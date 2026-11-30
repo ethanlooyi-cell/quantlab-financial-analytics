@@ -4,6 +4,9 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.express as px
+import plotly.graph_objects as go
+from scipy.optimize import minimize
+
 
 st.title("Portfolio Optimisation")
 st.write("Explore portfolio allocation, risk and expected returns.")
@@ -159,6 +162,66 @@ random_weights = rng.dirichlet(
 mu = mean_returns.to_numpy()
 cov = cov_matrix.to_numpy()
 
+
+# 7. Minimum-variance portfolio optimisation
+
+n_assets = len(tickers)
+
+# Objective: minimise annualised portfolio variance
+def portfolio_variance_fn(w):
+    return float(w @ cov @ w)
+
+# All portfolio weights must add up to 1
+constraints = [
+    {
+        "type": "eq",
+        "fun": lambda w: np.sum(w) - 1
+    }
+]
+
+# Long-only portfolio: weights between 0 and 1
+bounds = [(0, 1)] * n_assets
+
+# Start with an equally weighted portfolio
+initial_weights = np.ones(n_assets) / n_assets
+
+# Run constrained optimisation
+min_var_result = minimize(
+    portfolio_variance_fn,
+    x0=initial_weights,
+    method="SLSQP",
+    bounds=bounds,
+    constraints=constraints,
+    options={
+        "ftol": 1e-12,
+        "maxiter": 1000
+    }
+)
+
+if not min_var_result.success:
+    st.error(
+        f"Minimum-variance optimisation failed: "
+        f"{min_var_result.message}"
+    )
+    st.stop()
+
+# Extract optimal portfolio weights
+min_var_weights = min_var_result.x
+
+# Calculate optimal portfolio performance
+min_var_return = float(min_var_weights @ mu)
+
+min_var_volatility = np.sqrt(
+    max(portfolio_variance_fn(min_var_weights), 0)
+)
+
+min_var_sharpe = (
+    (min_var_return - risk_free_rate)
+    / min_var_volatility
+    if min_var_volatility > 0
+    else np.nan
+)
+
 sim_returns = random_weights @ mu
 
 sim_variances = np.einsum(
@@ -185,13 +248,15 @@ simulation = pd.DataFrame({
     "Sharpe Ratio": sim_sharpe
 })
 
+
+# Create the portfolio opportunity set
 fig = px.scatter(
     simulation,
     x="Volatility",
     y="Return",
     color="Sharpe Ratio",
     color_continuous_scale="Viridis",
-    opacity=0.65,
+    opacity=0.35,
     title="Simulated Portfolio Risk-Return Combinations",
     labels={
         "Volatility": "Annualised Volatility (%)",
@@ -199,23 +264,125 @@ fig = px.scatter(
     }
 )
 
-# Highlight selected portfolio
-fig.add_scatter(
-    x=[portfolio_volatility * 100],
-    y=[portfolio_return * 100],
-    mode="markers",
-    marker=dict(
-        size=17,
-        color="red",
-        symbol="star",
-        line=dict(color="white", width=1)
-    ),
-    name="Your Portfolio"
+# Ensure simulated points stay in the background
+fig.update_traces(
+    marker=dict(size=6),
+    selector=dict(type="scatter")
 )
+
+
+# Highlight your selected portfolio above all simulated points
+
+# Coordinates of your portfolio
+selected_x = portfolio_volatility * 100
+selected_y = portfolio_return * 100
+
+# Invisible scatter marker for hover information
+fig.add_trace(
+    go.Scatter(
+        x=[selected_x],
+        y=[selected_y],
+        mode="markers",
+        name="Your Portfolio",
+        marker=dict(
+            size=42,
+            color="rgba(255,0,0,0.01)",
+            symbol="circle"
+        ),
+        customdata=[[sharpe_ratio]],
+        hovertemplate=(
+            "<b>YOUR PORTFOLIO</b><br>"
+            "Annualised Return: %{y:.2f}%<br>"
+            "Annualised Volatility: %{x:.2f}%<br>"
+            "Sharpe Ratio: %{customdata[0]:.3f}"
+            "<extra></extra>"
+        ),
+        showlegend=False
+    )
+)
+
+# Add a star as a top-layer annotation
+fig.add_annotation(
+    x=selected_x,
+    y=selected_y,
+    text="★",
+    showarrow=False,
+    font=dict(
+        size=36,
+        color="#FF2020"
+    ),
+    xanchor="center",
+    yanchor="middle"
+)
+
+# Add a label next to the star
+fig.add_annotation(
+    x=selected_x,
+    y=selected_y,
+    text="YOUR PORTFOLIO",
+    showarrow=False,
+    xshift=85,
+    yshift=20,
+    font=dict(
+        size=12,
+        color="#C62828"
+    ),
+    bgcolor="rgba(255,255,255,0.9)",
+    borderpad=4
+)
+
+# Minimum-variance portfolio coordinates
+min_var_x = min_var_volatility * 100
+min_var_y = min_var_return * 100
+
+# Invisible marker for hover information
+fig.add_trace(
+    go.Scatter(
+        x=[min_var_x],
+        y=[min_var_y],
+        mode="markers",
+        name="Minimum Variance",
+        marker=dict(
+            size=42,
+            color="rgba(37,99,235,0.01)",
+            symbol="circle"
+        ),
+        customdata=[[min_var_sharpe]],
+        hovertemplate=(
+            "<b>MINIMUM-VARIANCE PORTFOLIO</b><br>"
+            "Volatility: %{x:.2f}%<br>"
+            "Annual Return: %{y:.2f}%<br>"
+            "Sharpe Ratio: %{customdata[0]:.3f}"
+            "<extra></extra>"
+        ),
+        showlegend=False
+    )
+)
+
+# Visible blue diamond above simulated points
+fig.add_annotation(
+    x=min_var_x,
+    y=min_var_y,
+    text="◆",
+    showarrow=False,
+    font=dict(
+        size=32,
+        color="#2563EB"
+    ),
+    xanchor="center",
+    yanchor="middle"
+)
+
 
 fig.update_layout(
     height=600,
-    template="plotly_white"
+    template="plotly_white",
+    title_font_size=20
+)
+
+fig.update_layout(
+    hovermode="closest",
+    hoverdistance=30
 )
 
 st.plotly_chart(fig, width="stretch")
@@ -224,4 +391,74 @@ st.caption(
     "Returns and covariance are estimated from historical data. "
     "The simulated portfolios are long-only and fully invested. "
     "Results are illustrative, not investment forecasts."
+)
+
+# 8. Display minimum-variance portfolio
+
+st.subheader("Minimum-Variance Portfolio")
+
+st.write(
+    "This portfolio minimises estimated annualised "
+    "volatility using historical covariance data."
+)
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric(
+    "Minimum Volatility",
+    f"{min_var_volatility:.2%}"
+)
+
+c2.metric(
+    "Estimated Annual Return",
+    f"{min_var_return:.2%}"
+)
+
+c3.metric(
+    "Sharpe Ratio",
+    f"{min_var_sharpe:.3f}"
+)
+
+min_var_allocation = pd.DataFrame({
+    "Ticker": tickers,
+    "Optimal Weight": min_var_weights
+})
+
+st.dataframe(
+    min_var_allocation.style.format({
+        "Optimal Weight": "{:.2%}"
+    }),
+    hide_index=True,
+    width="stretch"
+)
+
+st.subheader("Your Portfolio vs Minimum-Variance Portfolio")
+
+comparison = pd.DataFrame({
+    "Portfolio": [
+        "Your Portfolio",
+        "Minimum Variance"
+    ],
+    "Annual Return": [
+        portfolio_return,
+        min_var_return
+    ],
+    "Volatility": [
+        portfolio_volatility,
+        min_var_volatility
+    ],
+    "Sharpe Ratio": [
+        sharpe_ratio,
+        min_var_sharpe
+    ]
+})
+
+st.dataframe(
+    comparison.style.format({
+        "Annual Return": "{:.2%}",
+        "Volatility": "{:.2%}",
+        "Sharpe Ratio": "{:.3f}"
+    }),
+    hide_index=True,
+    width="stretch"
 )
