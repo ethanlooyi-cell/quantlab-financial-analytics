@@ -247,6 +247,15 @@ fig = px.line(
     color_discrete_map=strategy_colours
 )
 
+fig.update_traces(
+    hovertemplate=(
+        "<b>%{fullData.name}</b><br>"
+        "Date: %{x|%d %b %Y}<br>"
+        "Portfolio Value: $%{y:.2f}"
+        "<extra></extra>"
+    )
+)
+
 for trace in fig.data:
     trace.line.width = 2.8
 
