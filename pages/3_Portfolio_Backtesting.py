@@ -36,6 +36,29 @@ risk_free_rate = st.number_input(
     max_value=20.0
 ) / 100
 
+# Backtesting assumptions
+st.subheader("Backtesting Settings")
+
+rebalancing = st.selectbox(
+    "Rebalancing frequency",
+    ["Buy and Hold", "Monthly", "Daily"],
+    index=1
+)
+
+transaction_cost = st.number_input(
+    "Transaction cost (% of traded value)",
+    min_value=0.0,
+    max_value=2.0,
+    value=0.10,
+    step=0.05,
+    format="%.2f"
+) / 100
+
+st.caption(
+    "Transaction costs are charged on traded notional. "
+    "For example, 0.10% means $0.10 per $100 traded."
+)
+
 if len(tickers) < 2:
     st.warning("Select at least two stocks.")
     st.stop()
@@ -112,54 +135,179 @@ strategies = {
     "Maximum Sharpe": max_sharpe.x
 }
 
-# Fixed-weight daily-rebalanced portfolios
-test_returns = pd.DataFrame(index=test.index)
+# Backtest a portfolio with configurable rebalancing
+def backtest_portfolio(
+    asset_returns,
+    target_weights,
+    rebalancing,
+    transaction_cost
+):
+    target_weights = np.asarray(
+        target_weights, dtype=float
+    )
+
+    n_assets = len(target_weights)
+
+    # Start with $100
+    holdings = 100 * target_weights.copy()
+
+    # Charge initial purchase costs
+    initial_cost = 100 * transaction_cost
+    holdings *= (100 - initial_cost) / 100
+
+    portfolio_values = []
+
+    for i, (date, daily_returns) in enumerate(
+        asset_returns.iterrows()
+    ):
+        # Apply daily market returns
+        holdings *= (1 + daily_returns.to_numpy())
+
+        current_value = holdings.sum()
+
+        # Determine whether to rebalance at the
+        # close of this trading day
+        rebalance_now = False
+
+        if rebalancing == "Daily":
+            rebalance_now = True
+
+        elif rebalancing == "Monthly":
+            if i + 1 < len(asset_returns):
+                next_date = asset_returns.index[i + 1]
+
+                rebalance_now = (
+                    date.to_period("M")
+                    != next_date.to_period("M")
+                )
+
+        if rebalance_now and i < len(asset_returns) - 1:
+            # Desired holdings before transaction costs
+            desired_holdings = current_value * target_weights
+
+            # Approximate one-way turnover
+            traded_value = np.abs(
+                desired_holdings - holdings
+            ).sum()
+
+            cost = traded_value * transaction_cost
+
+            # Deduct transaction costs and rebalance
+            current_value -= cost
+            holdings = current_value * target_weights
+
+        portfolio_values.append(current_value)
+
+    return pd.Series(
+        portfolio_values,
+        index=asset_returns.index
+    )
+
+
+# Run the three portfolio strategies
+growth = pd.DataFrame(index=test.index)
 
 for name, weights in strategies.items():
-    test_returns[name] = test[tickers].to_numpy() @ weights
+    growth[name] = backtest_portfolio(
+        test[tickers],
+        weights,
+        rebalancing,
+        transaction_cost
+    )
 
-test_returns["SPY Benchmark"] = test["SPY"]
+# Benchmark: buy and hold SPY
+# Initial purchase cost is included
+growth["SPY Benchmark"] = (
+    100
+    * (1 - transaction_cost)
+    * (1 + test["SPY"]).cumprod()
+)
 
-# Growth of an initial $100
-growth = 100 * (1 + test_returns).cumprod()
+# Derive daily portfolio returns from portfolio values
+test_returns = growth.pct_change()
+
+# Include initial investment-to-first-observation return
+first_returns = growth.iloc[0] / 100 - 1
+test_returns.iloc[0] = first_returns
 
 st.subheader("Out-of-Sample Portfolio Performance")
 
+
+# Professional colour-blind-friendly chart
+strategy_colours = {
+    "Equal Weight": "#2563EB",
+    "Minimum Variance": "#0D9488",
+    "Maximum Sharpe": "#EA580C",
+    "SPY Benchmark": "#64748B"
+}
+
 fig = px.line(
     growth,
-    title="Growth of $100 During the Test Period"
+    title="Out-of-Sample Portfolio Performance",
+    color_discrete_map=strategy_colours
 )
 
+for trace in fig.data:
+    trace.line.width = 2.8
+
+    if trace.name == "SPY Benchmark":
+        trace.line.dash = "dash"
+        trace.line.width = 2.3
+
 fig.update_layout(
+    template="plotly_white",
+    height=550,
     xaxis_title="Date",
-    yaxis_title="Portfolio Value ($)"
+    yaxis_title="Portfolio Value ($)",
+    legend_title="Strategy",
+    hovermode="x unified",
+    margin=dict(l=40, r=40, t=70, b=40)
+)
+
+fig.add_hline(
+    y=100,
+    line_dash="dot",
+    line_color="#94A3B8",
+    annotation_text="Initial Investment"
 )
 
 st.plotly_chart(fig, width="stretch")
 
-# Performance statistics
-summary = pd.DataFrame(index=test_returns.columns)
 
+# Performance statistics
+summary = pd.DataFrame(index=growth.columns)
+
+# Total realised return over the testing period
 summary["Cumulative Return"] = (
     growth.iloc[-1] / 100 - 1
 )
 
+# Annualised realised volatility
 summary["Annualised Volatility"] = (
     test_returns.std() * np.sqrt(252)
 )
 
+# Historical annualised Sharpe ratio
 summary["Sharpe Ratio"] = (
     (test_returns.mean() * 252 - risk_free_rate)
-    / summary["Annualised Volatility"]
+    / summary["Annualised Volatility"].replace(0, np.nan)
 )
 
-summary["Maximum Drawdown"] = (
-    growth.div(growth.cummax().clip(lower=100))
-    .sub(1)
-    .min()
-)
+# Maximum drawdown, including initial capital
+wealth_with_initial = pd.concat([
+    pd.DataFrame(
+        [np.full(len(growth.columns), 100.0)],
+        columns=growth.columns,
+        index=["Initial"]
+    ),
+    growth
+])
 
-st.subheader("Backtesting Results")
+running_peak = wealth_with_initial.cummax()
+
+drawdown = wealth_with_initial / running_peak - 1
+
+summary["Maximum Drawdown"] = drawdown.min()
 
 st.dataframe(
     summary.style.format({
