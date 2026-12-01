@@ -222,6 +222,99 @@ min_var_sharpe = (
     else np.nan
 )
 
+# Maximum-Sharpe portfolio optimisation
+
+def negative_sharpe(w):
+    expected_return = float(w @ mu)
+    variance = float(w @ cov @ w)
+    volatility = np.sqrt(max(variance, 0))
+
+    if volatility <= 1e-12:
+        return 1e6
+
+    return -(expected_return - risk_free_rate) / volatility
+
+
+max_sharpe_result = minimize(
+    negative_sharpe,
+    x0=initial_weights,
+    method="SLSQP",
+    bounds=bounds,
+    constraints=constraints,
+    options={
+        "ftol": 1e-12,
+        "maxiter": 1000
+    }
+)
+
+if not max_sharpe_result.success:
+    st.error(
+        "Maximum-Sharpe optimisation failed: "
+        f"{max_sharpe_result.message}"
+    )
+    st.stop()
+
+max_sharpe_weights = max_sharpe_result.x
+
+max_sharpe_return = float(max_sharpe_weights @ mu)
+
+max_sharpe_volatility = np.sqrt(
+    max(float(max_sharpe_weights @ cov @ max_sharpe_weights), 0)
+)
+
+max_sharpe_ratio = (
+    (max_sharpe_return - risk_free_rate)
+    / max_sharpe_volatility
+)
+
+# 8. Calculate the efficient frontier
+
+# For long-only portfolios, the maximum achievable
+# estimated return is the largest individual asset mean.
+target_returns = np.linspace(
+    min_var_return,
+    float(np.max(mu)),
+    60
+)
+
+frontier_volatility = []
+frontier_returns = []
+
+for target in target_returns:
+
+    frontier_constraints = [
+        {
+            "type": "eq",
+            "fun": lambda w: np.sum(w) - 1
+        },
+        {
+            "type": "eq",
+            "fun": lambda w, t=target: w @ mu - t
+        }
+    ]
+
+    result = minimize(
+        portfolio_variance_fn,
+        x0=min_var_weights,
+        method="SLSQP",
+        bounds=bounds,
+        constraints=frontier_constraints,
+        options={
+            "ftol": 1e-12,
+            "maxiter": 1000
+        }
+    )
+
+    if result.success:
+        frontier_volatility.append(
+            np.sqrt(max(result.fun, 0)) * 100
+        )
+        frontier_returns.append(target * 100)
+    else:
+        st.warning(
+            f"Optimisation failed for target {target:.2%}"
+        )
+
 sim_returns = random_weights @ mu
 
 sim_variances = np.einsum(
@@ -257,12 +350,50 @@ fig = px.scatter(
     color="Sharpe Ratio",
     color_continuous_scale="Viridis",
     opacity=0.35,
-    title="Simulated Portfolio Risk-Return Combinations",
+    title="Portfolio Opportunity Set & Efficient Frontier",
     labels={
         "Volatility": "Annualised Volatility (%)",
         "Return": "Estimated Annual Return (%)"
     }
 )
+
+# Draw the efficient frontier above the simulated points
+
+# Create an invisible line for hover information
+fig.add_trace(
+    go.Scatter(
+        x=frontier_volatility,
+        y=frontier_returns,
+        mode="lines",
+        line=dict(
+            color="rgba(0,0,0,0)",
+            width=15
+        ),
+        name="Efficient Frontier",
+        hovertemplate=(
+            "<b>EFFICIENT FRONTIER</b><br>"
+            "Volatility: %{x:.2f}%<br>"
+            "Target Return: %{y:.2f}%"
+            "<extra></extra>"
+        ),
+        showlegend=False
+    )
+)
+
+# Draw each frontier segment above the scatter points
+for i in range(len(frontier_volatility) - 1):
+    fig.add_shape(
+        type="line",
+        x0=frontier_volatility[i],
+        y0=frontier_returns[i],
+        x1=frontier_volatility[i + 1],
+        y1=frontier_returns[i + 1],
+        line=dict(
+            color="#EA580C",
+            width=5
+        ),
+        layer="above"
+    )
 
 # Ensure simulated points stay in the background
 fig.update_traces(
@@ -373,6 +504,79 @@ fig.add_annotation(
     yanchor="middle"
 )
 
+# Label to the left of the minimum-variance portfolio
+fig.add_annotation(
+    x=min_var_x,
+    y=min_var_y,
+    text="<b>MINIMUM VARIANCE</b>",
+    showarrow=False,
+    xshift=-95,
+    yshift=15,
+    xanchor="center",
+    yanchor="middle",
+    font=dict(
+        size=12,
+        color="#2563EB"
+    ),
+    bgcolor="rgba(255,255,255,0.92)",
+    borderpad=5
+)
+
+# Maximum-Sharpe portfolio coordinates
+max_sharpe_x = max_sharpe_volatility * 100
+max_sharpe_y = max_sharpe_return * 100
+
+# Invisible marker for hover information
+fig.add_trace(
+    go.Scatter(
+        x=[max_sharpe_x],
+        y=[max_sharpe_y],
+        mode="markers",
+        marker=dict(
+            size=42,
+            color="rgba(0,0,0,0.01)"
+        ),
+        customdata=[[max_sharpe_ratio]],
+        hovertemplate=(
+            "<b>MAXIMUM-SHARPE PORTFOLIO</b><br>"
+            "Volatility: %{x:.2f}%<br>"
+            "Annual Return: %{y:.2f}%<br>"
+            "Sharpe Ratio: %{customdata[0]:.3f}"
+            "<extra></extra>"
+        ),
+        showlegend=False
+    )
+)
+
+# Visible green marker
+fig.add_annotation(
+    x=max_sharpe_x,
+    y=max_sharpe_y,
+    text="◆",
+    showarrow=False,
+    font=dict(
+        size=32,
+        color="#059669"
+    ),
+    xanchor="center",
+    yanchor="middle"
+)
+
+# Label for maximum-Sharpe portfolio
+fig.add_annotation(
+    x=max_sharpe_x,
+    y=max_sharpe_y,
+    text="<b>MAXIMUM SHARPE</b>",
+    showarrow=False,
+    xshift=100,
+    yshift=18,
+    font=dict(
+        size=12,
+        color="#059669"
+    ),
+    bgcolor="rgba(255,255,255,0.92)",
+    borderpad=5
+)
 
 fig.update_layout(
     height=600,
@@ -458,6 +662,40 @@ st.dataframe(
         "Annual Return": "{:.2%}",
         "Volatility": "{:.2%}",
         "Sharpe Ratio": "{:.3f}"
+    }),
+    hide_index=True,
+    width="stretch"
+)
+
+# Maximum-Sharpe portfolio results
+
+st.subheader("Maximum-Sharpe Portfolio")
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric(
+    "Estimated Annual Return",
+    f"{max_sharpe_return:.2%}"
+)
+
+c2.metric(
+    "Annualised Volatility",
+    f"{max_sharpe_volatility:.2%}"
+)
+
+c3.metric(
+    "Maximum Sharpe Ratio",
+    f"{max_sharpe_ratio:.3f}"
+)
+
+max_sharpe_allocation = pd.DataFrame({
+    "Ticker": tickers,
+    "Optimal Weight": max_sharpe_weights
+})
+
+st.dataframe(
+    max_sharpe_allocation.style.format({
+        "Optimal Weight": "{:.2%}"
     }),
     hide_index=True,
     width="stretch"
