@@ -114,44 +114,7 @@ def optimise(train, cap):
 
     return result.x
 
-# Exact self-financing rebalance
-def rebalance_holdings(holdings, target, cost_rate):
-    value_before = float(holdings.sum())
-
-    if value_before <= 0:
-        raise ValueError("Portfolio value must be positive.")
-
-    # Solve for post-cost portfolio wealth.
-    # V_after = V_before - c * sum(abs(V_after*w - H))
-    low = 0.0
-    high = value_before
-
-    for _ in range(60):
-        mid = (low + high) / 2
-
-        traded = np.abs(
-            mid * target - holdings
-        ).sum()
-
-        residual = (
-            mid + cost_rate * traded - value_before
-        )
-
-        if residual > 0:
-            high = mid
-        else:
-            low = mid
-
-    value_after = (low + high) / 2
-
-    new_holdings = value_after * target
-    traded_value = np.abs(
-        new_holdings - holdings
-    ).sum()
-
-    cost = traded_value * cost_rate
-
-    return new_holdings, traded_value, cost
+from src.portfolio_math import rebalance_holdings
 
 # Run three concentration-cap strategies
 wealth = {cap: 100.0 for cap in caps}
@@ -193,11 +156,32 @@ for start in range(window, len(returns), rebalance_days):
                 )
             )
 
+        
+        # Record trading activity at each rebalance
+
+        # Wealth before trading, including initial purchases
+        value_before_trade = traded_value + (
+            holdings[cap].sum()
+            if cap not in wealth
+            else 0
+        )
+
+        # Use pre-trade wealth plus transaction costs
+        # since post-trade wealth = pre-trade wealth - cost
+        pre_trade_wealth = holdings[cap].sum() + cost
+
+        turnover_pct = (
+            traded_value / pre_trade_wealth
+            if pre_trade_wealth > 0
+            else 0
+        )
+
         turnover_records.append({
             "Date": test_block.index[0],
             "Cap": f"{int(cap*100)}% Cap",
             "Turnover ($)": traded_value,
-            "Cost ($)": cost
+            "Cost ($)": cost,
+            "Turnover (%)": turnover_pct
         })
 
         weight_records.append({
@@ -302,6 +286,17 @@ st.dataframe(
 # Trading activity
 turnover_df = pd.DataFrame(turnover_records)
 
+# Exclude initial purchases from rebalancing analysis
+rebalance_only = (
+    turnover_df
+    .sort_values("Date")
+    .loc[
+        lambda df: df.groupby("Cap").cumcount() > 0
+    ]
+    .copy()
+)
+
+# Transaction cost comparison
 st.subheader("Transaction Cost Comparison")
 
 cost_summary = turnover_df.groupby("Cap")[
@@ -319,3 +314,79 @@ st.caption(
     "The model assumes fractional holdings, proportional "
     "transaction costs and execution at observed prices."
 )
+
+# Turnover comparison
+
+st.subheader("Portfolio Turnover Analysis")
+
+turnover_summary = turnover_df.groupby("Cap").agg(
+    Average_Turnover=("Turnover (%)", "mean"),
+    Maximum_Turnover=("Turnover (%)", "max"),
+    Total_Transaction_Cost=("Cost ($)", "sum")
+)
+
+st.dataframe(
+    turnover_summary.style.format({
+        "Average_Turnover": "{:.2%}",
+        "Maximum_Turnover": "{:.2%}",
+        "Total_Transaction_Cost": "${:,.2f}"
+    }),
+    width="stretch"
+)
+
+# Visualise turnover at each rebalance
+fig_turnover = px.line(
+    rebalance_only,
+    x="Date",
+    y="Turnover (%)",
+    color="Cap",
+    title="Portfolio Turnover Over Time",
+    color_discrete_map={
+        "50% Cap": "#0D9488",
+        "75% Cap": "#2563EB",
+        "100% Cap": "#EA580C"
+    }
+)
+
+fig_turnover.update_layout(
+    template="plotly_white",
+    height=450,
+    xaxis_title="Date",
+    yaxis_title="Turnover (% of Portfolio)",
+    yaxis_tickformat=".0%",
+    legend_title="Concentration Limit"
+)
+
+st.plotly_chart(fig_turnover, width="stretch")
+
+# Portfolio concentration analysis
+
+st.subheader("Portfolio Concentration Over Time")
+
+weights_df = pd.DataFrame(weight_records)
+
+weights_df["Maximum Weight"] = weights_df[tickers].max(axis=1)
+
+fig_concentration = px.line(
+    weights_df,
+    x="Date",
+    y="Maximum Weight",
+    color="Cap",
+    title="Largest Individual Stock Allocation",
+    color_discrete_map={
+        "50% Cap": "#0D9488",
+        "75% Cap": "#2563EB",
+        "100% Cap": "#EA580C"
+    }
+)
+
+fig_concentration.update_layout(
+    template="plotly_white",
+    height=450,
+    xaxis_title="Date",
+    yaxis_title="Largest Portfolio Weight",
+    yaxis_tickformat=".0%",
+    legend_title="Concentration Limit"
+)
+
+st.plotly_chart(fig_concentration, width="stretch")
