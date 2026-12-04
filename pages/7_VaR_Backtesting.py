@@ -4,8 +4,14 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+import plotly.express as px
 
 from scipy.stats import norm, binomtest, chi2
+from src.risk_metrics import (
+    kupiec_test,
+    christoffersen_test,
+    conditional_coverage_test
+)
 
 st.title("VaR Backtesting & Statistical Validation")
 
@@ -126,128 +132,6 @@ for t in range(window, len(losses)):
 
 results = pd.DataFrame(records).set_index("Date")
 
-
-# Advanced VaR statistical backtesting
-
-def xlogy_safe(count, probability):
-    """
-    Compute count * log(probability), treating
-    0 * log(0) as 0.
-    """
-    if count == 0:
-        return 0.0
-
-    if probability <= 0:
-        return -np.inf
-
-    return count * np.log(probability)
-
-
-def binomial_loglik(successes, trials, probability):
-    """Bernoulli log-likelihood, excluding constants."""
-    failures = trials - successes
-
-    return (
-        xlogy_safe(successes, probability)
-        + xlogy_safe(failures, 1 - probability)
-    )
-
-
-def kupiec_test(indicators, expected_rate):
-    """
-    Kupiec unconditional coverage likelihood-ratio test.
-    """
-    indicators = np.asarray(indicators, dtype=int)
-
-    n = len(indicators)
-    x = int(indicators.sum())
-
-    observed_rate = x / n
-
-    ll_null = binomial_loglik(
-        x, n, expected_rate
-    )
-
-    ll_alt = binomial_loglik(
-        x, n, observed_rate
-    )
-
-    lr_uc = max(0.0, 2 * (ll_alt - ll_null))
-    p_value = chi2.sf(lr_uc, df=1)
-
-    return {
-        "LR UC": lr_uc,
-        "UC p-value": p_value
-    }
-
-def christoffersen_test(indicators):
-    """
-    Christoffersen first-order independence test.
-    """
-    indicators = np.asarray(indicators, dtype=int)
-
-    previous = indicators[:-1]
-    current = indicators[1:]
-
-    n00 = int(np.sum((previous == 0) & (current == 0)))
-    n01 = int(np.sum((previous == 0) & (current == 1)))
-    n10 = int(np.sum((previous == 1) & (current == 0)))
-    n11 = int(np.sum((previous == 1) & (current == 1)))
-
-    row0 = n00 + n01
-    row1 = n10 + n11
-
-    total = row0 + row1
-
-    # Transition probabilities
-    pi01 = n01 / row0 if row0 > 0 else np.nan
-    pi11 = n11 / row1 if row1 > 0 else np.nan
-
-    # Overall transition exceedance probability
-    pi = (n01 + n11) / total
-
-    # If one previous state was never observed,
-    # the two transition probabilities cannot
-    # be meaningfully compared.
-    if row0 == 0 or row1 == 0:
-        return {
-            "LR IND": np.nan,
-            "IND p-value": np.nan,
-            "n00": n00,
-            "n01": n01,
-            "n10": n10,
-            "n11": n11,
-            "P(Breach | No Breach)": pi01,
-            "P(Breach | Breach)": pi11
-        }
-
-    ll_independent = binomial_loglik(
-        n01 + n11, total, pi
-    )
-
-    ll_markov = (
-        binomial_loglik(n01, row0, pi01)
-        + binomial_loglik(n11, row1, pi11)
-    )
-
-    lr_ind = max(
-        0.0,
-        2 * (ll_markov - ll_independent)
-    )
-
-    p_value = chi2.sf(lr_ind, df=1)
-
-    return {
-        "LR IND": lr_ind,
-        "IND p-value": p_value,
-        "n00": n00,
-        "n01": n01,
-        "n10": n10,
-        "n11": n11,
-        "P(Breach | No Breach)": pi01,
-        "P(Breach | Breach)": pi11
-    }
-
 # 5. Coverage tests
 expected_rate = 1 - confidence
 
@@ -302,12 +186,13 @@ for model_name, indicators in models.items():
     ind = christoffersen_test(indicators)
 
     # Combined conditional coverage statistic
-    if np.isfinite(ind["LR IND"]):
-        lr_cc = uc["LR UC"] + ind["LR IND"]
-        cc_p_value = chi2.sf(lr_cc, df=2)
-    else:
-        lr_cc = np.nan
-        cc_p_value = np.nan
+    cc = conditional_coverage_test(
+        indicators,
+        expected_rate
+    )
+
+    lr_cc = cc["LR CC"]
+    cc_p_value = cc["CC p-value"]
 
     advanced_results.append({
         "Model": model_name,
@@ -429,6 +314,15 @@ fig.update_layout(
     hovermode="x unified"
 )
 
+fig.update_traces(
+    selector=dict(name="Actual Daily Loss"),
+    line=dict(width=0.8, color="#94A3B8")
+)
+
+fig.update_xaxes(
+    rangeslider_visible=True
+)
+
 st.plotly_chart(fig, width="stretch")
 
 # 8. Model comparison
@@ -509,37 +403,94 @@ st.dataframe(
 )
 
 # Display decisions
+
 st.subheader("Hypothesis Test Decisions")
+
+def decision(p):
+    if pd.isna(p):
+        return "Unavailable"
+    return "Reject H0" if p < significance else "Do not reject H0"
+
+decision_df = advanced_df[["Model"]].copy()
+
+decision_df["Unconditional Coverage"] = (
+    advanced_df["UC p-value"].apply(decision)
+)
+
+decision_df["Independence"] = (
+    advanced_df["IND p-value"].apply(decision)
+)
+
+decision_df["Conditional Coverage"] = (
+    advanced_df["CC p-value"].apply(decision)
+)
+
+st.dataframe(
+    decision_df,
+    hide_index=True,
+    width="stretch"
+)
+
+# Statistical interpretation
+st.subheader("Statistical Interpretation")
 
 for _, row in advanced_df.iterrows():
 
     st.markdown(f"**{row['Model']}**")
 
-    c1, c2, c3 = st.columns(3)
+    uc_p = row["UC p-value"]
+    ind_p = row["IND p-value"]
+    cc_p = row["CC p-value"]
 
-    def decision(p):
-        if pd.isna(p):
-            return "Unavailable"
-        return (
-            "Reject H0"
-            if p < significance
-            else "Do not reject H0"
+    if uc_p < significance:
+        st.write(
+            "Unconditional coverage: Reject H0. "
+            "The observed exceedance frequency differs "
+            "significantly from the expected frequency."
+        )
+    else:
+        st.write(
+            "Unconditional coverage: Do not reject H0. "
+            "There is insufficient evidence of an "
+            "incorrect exceedance frequency."
         )
 
-    c1.metric(
-        "Unconditional Coverage",
-        decision(row["UC p-value"])
-    )
+    if pd.isna(ind_p):
+        st.write(
+            "Independence: The test is unavailable "
+            "because transition data are insufficient."
+        )
+    elif ind_p < significance:
+        st.write(
+            "Independence: Reject H0. "
+            "There is evidence of first-order dependence "
+            "between consecutive VaR exceedances."
+        )
+    else:
+        st.write(
+            "Independence: Do not reject H0. "
+            "There is insufficient evidence of "
+            "first-order dependence."
+        )
 
-    c2.metric(
-        "Independence",
-        decision(row["IND p-value"])
-    )
+    if pd.isna(cc_p):
+        st.write(
+            "Conditional coverage: Test unavailable."
+        )
+    elif cc_p < significance:
+        st.write(
+            "Conditional coverage: Reject H0. "
+            "The joint calibration and independence "
+            "requirements are not supported."
+        )
+    else:
+        st.write(
+            "Conditional coverage: Do not reject H0. "
+            "The test does not detect a significant "
+            "violation of the joint requirements."
+        )
 
-    c3.metric(
-        "Conditional Coverage",
-        decision(row["CC p-value"])
-    )
+    st.divider()
 
 st.caption(
     "Likelihood-ratio p-values use asymptotic chi-square "
@@ -571,49 +522,84 @@ clustering = pd.DataFrame({
 clustering["Year"] = clustering["Date"].dt.year
 clustering["Month"] = clustering["Date"].dt.month
 
+
 monthly = (
     clustering
-    .groupby(["Year", "Month"])["Exceedance"]
-    .sum()
+    .groupby(["Year", "Month"])
+    .agg(
+        Breaches=("Exceedance", "sum"),
+        Observations=("Exceedance", "size")
+    )
     .reset_index()
 )
+
+monthly["Breach Rate"] = (
+    100 * monthly["Breaches"] / monthly["Observations"]
+)
+
+heatmap_metric = st.radio(
+    "Heatmap metric",
+    ["Breach Count", "Breach Rate (%)"],
+    horizontal=True
+)
+
+value_column = (
+    "Breaches"
+    if heatmap_metric == "Breach Count"
+    else "Breach Rate"
+)
+
+
+# Prepare heatmap data
+
+month_names = [
+    "Jan", "Feb", "Mar", "Apr",
+    "May", "Jun", "Jul", "Aug",
+    "Sep", "Oct", "Nov", "Dec"
+]
 
 heatmap_data = monthly.pivot(
     index="Year",
     columns="Month",
-    values="Exceedance"
-)
+    values=value_column
+).reindex(columns=range(1, 13))
 
-heatmap_data = heatmap_data.reindex(
-    columns=range(1, 13)
-)
+# Use categorical labels for both axes
+heatmap_data.index = heatmap_data.index.astype(str)
+heatmap_data.columns = month_names
 
-import plotly.express as px
-
+# Missing months remain NaN, not zero
 fig_heatmap = px.imshow(
     heatmap_data,
+    color_continuous_scale="YlOrRd",
+    aspect="auto",
     labels={
         "x": "Month",
         "y": "Year",
-        "color": "VaR Breaches"
+        "color": heatmap_metric
     },
-    color_continuous_scale="YlOrRd",
-    aspect="auto",
-    title=f"{selected_model} — Monthly VaR Exceedances"
-)
-
-fig_heatmap.update_xaxes(
-    tickmode="array",
-    tickvals=list(range(1, 13)),
-    ticktext=[
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ]
+    title=f"{selected_model} — Monthly {heatmap_metric}"
 )
 
 fig_heatmap.update_layout(
-    height=420,
-    template="plotly_white"
+    template="plotly_white",
+    height=450,
+    xaxis_title="Month",
+    yaxis_title="Year",
+    coloraxis_colorbar=dict(
+        title=heatmap_metric
+    ),
+    margin=dict(
+        l=50,
+        r=50,
+        t=70,
+        b=50
+    )
+)
+
+fig_heatmap.update_yaxes(
+    type="category",
+    autorange="reversed"
 )
 
 st.plotly_chart(fig_heatmap, width="stretch")
