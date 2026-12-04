@@ -164,43 +164,77 @@ st.caption(
     "portfolio value and are not forecasts."
 )
 
-# 8. Loss distribution
+
+# 8. Distribution of daily portfolio losses
+
 st.subheader("Distribution of Daily Portfolio Losses")
 
 loss_df = pd.DataFrame({
     "Daily Loss (%)": losses * 100
 })
 
+# Create histogram
 fig_loss = px.histogram(
     loss_df,
     x="Daily Loss (%)",
     nbins=60,
-    title="Historical Daily Loss Distribution"
+    title="Historical Daily Loss Distribution",
+    color_discrete_sequence=["#2563EB"]
 )
 
+# Historical VaR - Red dashed line
 fig_loss.add_vline(
     x=historical_var * 100,
     line_color="#DC2626",
     line_width=3,
-    line_dash="dash",
-    annotation_text="Historical VaR"
+    line_dash="dash"
 )
 
+# Parametric VaR - Blue dotted line
 fig_loss.add_vline(
     x=parametric_var * 100,
     line_color="#2563EB",
     line_width=3,
-    line_dash="dot",
-    annotation_text="Normal VaR"
+    line_dash="dot"
 )
 
+# Historical VaR label - positioned at the top
+fig_loss.add_annotation(
+    x=historical_var * 100,
+    y=1,
+    xref="x",
+    yref="paper",
+    text="<b>Historical VaR</b>",
+    showarrow=False,
+    xanchor="right",
+    yanchor="bottom",
+    font=dict(size=12, color="#DC2626")
+)
+
+# Parametric VaR label - positioned lower
+fig_loss.add_annotation(
+    x=parametric_var * 100,
+    y=0.85,
+    xref="x",
+    yref="paper",
+    text="<b>Parametric VaR</b>",
+    showarrow=False,
+    xanchor="left",
+    yanchor="bottom",
+    font=dict(size=12, color="#2563EB")
+)
+
+# Chart formatting
 fig_loss.update_layout(
     template="plotly_white",
-    height=480,
-    xaxis_title="Daily Loss (%)",
-    yaxis_title="Number of Observations"
+    height=520,
+    xaxis_title="Daily Portfolio Loss (%)",
+    yaxis_title="Number of Observations",
+    bargap=0.05,
+    margin=dict(l=50, r=60, t=90, b=50)
 )
 
+# Display chart - IMPORTANT
 st.plotly_chart(fig_loss, width="stretch")
 
 # 9. Rolling volatility
